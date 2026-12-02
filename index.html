@@ -395,7 +395,9 @@ const comissionados = () => state.colaboradores.filter(c=>c.ativo!==false && c.c
 const ativos = () => state.colaboradores.filter(c=>c.ativo!==false);
 function noMes(ym){ return state.colaboradores.filter(c=>c.folha!==false && (c.ativo!==false || lancsMes(c.id,ym).length || state.descontosMes[c.id+'_'+ym])); }
 const semComissao = () => state.colaboradores.filter(c=>c.ativo!==false && c.comissao===false);
-function faturamentoMes(ym){ return soma(state.lancamentos.filter(l=>l.tipo!=='vale' && l.tipo!=='falta' && inicioLanc(l).startsWith(ym)), l=>l.vendas); }
+const fatLanc = l => (l.fatur!=null && l.fatur!=='') ? Number(l.fatur)||0 : Number(l.vendas)||0;
+const fatDifere = l => l.fatur!=null && l.fatur!=='' && Math.abs(Number(l.fatur)-(Number(l.vendas)||0))>0.004;
+function faturamentoMes(ym){ return soma(state.lancamentos.filter(l=>l.tipo!=='vale' && l.tipo!=='falta' && inicioLanc(l).startsWith(ym)), fatLanc); }
 
 /* ============================ DADOS ============================ */
 function normalizar(s){
@@ -559,7 +561,7 @@ R.lancar = () => {
     const l=lancDaSemana(c.id);
     const meta=l?l.meta:'';
     return `<div class="linha ${l?'salva':''}" data-col="${c.id}">
-      <div class="quem"><span class="pessoa">${av(c)}<span>${esc(c.nome)}${l?'<br><span class="tag t-ok" style="margin-top:3px">já lançado</span>':''}</span></span></div>
+      <div class="quem"><span class="pessoa">${av(c)}<span>${esc(c.nome)}${l?'<br><span class="tag t-ok" style="margin-top:3px">já lançado</span>'+(fatDifere(l)?` <span class="tag t-warn" style="margin-top:3px">faturamento ${brl(fatLanc(l))}</span>`:''):''}</span></span></div>
       <div><span class="mlbl">Vendas da semana</span><input class="inp num" inputmode="decimal" name="vendas" placeholder="0,00" value="${l?fmtInp(l.vendas):''}" aria-label="Vendas de ${esc(c.nome)}"></div>
       <div><span class="mlbl">Meta da semana</span><input class="inp num" inputmode="decimal" name="meta" placeholder="0,00" value="${fmtInp(meta)}" aria-label="Meta de ${esc(c.nome)}"></div>
       <div class="barra"></div>
@@ -628,6 +630,7 @@ function salvarSemana(){
     if(!vendas){ return; }
     if(vendas && !meta && !semcom) erros.push(primeiroNome(col.nome));
     const reg={ id: ex?ex.id:uid(), colId, nomeColab:col.nome, data:V.semIni, dataIni:V.semIni, dataFim:V.semFim, vendas, meta, vale, faltasNum:faltas, falta:faltas>0, obs: ex?.obs||'' };
+    if(ex && fatDifere(ex)) reg.fatur=Math.round((vendas-((Number(ex.vendas)||0)-Number(ex.fatur)))*100)/100;
     if(ex) Object.assign(ex,reg); else state.lancamentos.push(reg);
     n++;
   });
@@ -654,13 +657,17 @@ function editarLanc(id){
       <label class="field"><span>Fim da semana</span><input class="inp" type="date" name="fim" value="${l.dataFim||inicioLanc(l)}" required></label>
       <label class="field"><span>Vendas</span><input class="inp num" inputmode="decimal" name="vendas" value="${fmtInp(l.vendas)}"></label>
       <label class="field"><span>Meta da semana</span><input class="inp num" inputmode="decimal" name="meta" value="${fmtInp(l.meta)}"></label>
+      <label class="field full"><span>Valor no faturamento</span><input class="inp num" inputmode="decimal" name="fatur" value="${fmtInp(fatLanc(l))}"><small class="muted" style="font-size:12.5px;margin-top:4px;display:block">Normalmente é igual às vendas. Mude só quando entrar um valor diferente no faturamento da loja (ex.: venda dividida, comissão paga em dobro). A comissão continua calculada pelas vendas.</small></label>
       <label class="field"><span>Vale</span><input class="inp num" inputmode="decimal" name="vale" value="${fmtInp(l.vale)}"></label>
       <label class="field"><span>Faltas (dias)</span><input class="inp num" inputmode="numeric" name="faltas" value="${l.faltasNum||''}"></label>
       <label class="field full"><span>Observação</span><input class="inp" name="obs" value="${esc(l.obs||'')}"></label></div>`,
     aoConfirmar:f=>{
       if(f.fim.value<f.ini.value){toast('A data final vem antes da inicial.',true);return false;}
       const fl=Math.max(0,Math.round(num(f.faltas.value)));
-      Object.assign(l,{data:f.ini.value,dataIni:f.ini.value,dataFim:f.fim.value,vendas:num(f.vendas.value),meta:num(f.meta.value),vale:num(f.vale.value),faltasNum:fl,falta:fl>0,obs:f.obs.value.trim()});
+      const nv=num(f.vendas.value), fatAntigo=fatLanc(l), fatNovo=f.fatur.value.trim()===''?nv:num(f.fatur.value);
+      const fatFinal = Math.abs(fatNovo-fatAntigo)<0.004 && fatDifere(l) ? nv-((Number(l.vendas)||0)-fatAntigo) : fatNovo;
+      Object.assign(l,{data:f.ini.value,dataIni:f.ini.value,dataFim:f.fim.value,vendas:nv,meta:num(f.meta.value),vale:num(f.vale.value),faltasNum:fl,falta:fl>0,obs:f.obs.value.trim()});
+      if(Math.abs(fatFinal-nv)>0.004) l.fatur=Math.round(fatFinal*100)/100; else delete l.fatur;
       salvar(); render(); toast('Lançamento atualizado');
     }});
 }
@@ -872,7 +879,7 @@ R.historico = () => {
       <td class="n hide-m">${l.tipo==='vale'?brl(l.vale):l.tipo==='venda'&&Number(l.pagoDia)?'pago '+brl(l.pagoDia):''}${l.obs?` <span class="muted" style="font-size:13px">${esc(l.obs)}</span>`:''}</td>
       <td class="act"><button class="icon-btn" title="Editar" onclick="editarLanc('${l.id}')">${I.editar}</button><button class="icon-btn" title="Apagar" onclick="apagarLanc('${l.id}')">${I.lixo}</button></td></tr>`;
     return `<tr><td>${brCurto(inicioLanc(l))} a ${brCurto(l.dataFim)}</td><td><span class="pessoa">${av(c)}${nomeR(c)}</span></td>
-      <td class="n money">${brl(v)}</td><td class="n hide-m">${m?pct(v/m*100):'<span class="muted">—</span>'}</td><td class="n money pos hide-m">${brl(cm)}</td>
+      <td class="n money">${brl(v)}${fatDifere(l)?`<br><span class="tag t-warn" style="font-family:Manrope,system-ui,sans-serif;font-size:11.5px" title="Valor que entra no faturamento da loja">faturamento ${brl(fatLanc(l))}</span>`:''}</td><td class="n hide-m">${m?pct(v/m*100):'<span class="muted">—</span>'}</td><td class="n money pos hide-m">${brl(cm)}</td>
       <td class="n hide-m">${l.vale?brl(l.vale):''}${l.faltasNum?` <span class="tag t-bad">${l.faltasNum} falta${l.faltasNum>1?'s':''}</span>`:''}</td>
       <td class="act"><button class="icon-btn" title="Editar" onclick="editarLanc('${l.id}')">${I.editar}</button><button class="icon-btn" title="Apagar" onclick="apagarLanc('${l.id}')">${I.lixo}</button></td></tr>`;
   }).join('');
