@@ -175,6 +175,17 @@ td.act{text-align:right;white-space:nowrap}
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:var(--r-m);font-weight:600;opacity:0;transition:.2s;z-index:80;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
 #toast.err{background:var(--wine)}
+#semDados{position:fixed;left:0;right:0;top:0;z-index:95;background:var(--wine);color:#fff;padding:10px 16px;font-size:14px;font-weight:600;text-align:center;display:none;box-shadow:0 2px 10px rgba(0,0,0,.15)}
+#semDados.on{display:block}
+body.semdados{padding-top:46px}
+body.semdados #side{top:46px}
+#semDados button{background:#fff;color:var(--wine);border:0;border-radius:8px;padding:5px 12px;margin-left:10px;font:inherit;font-size:13px;cursor:pointer}
+.resg-card{border:1px solid var(--line);border-radius:var(--r-m);padding:14px 16px;margin-bottom:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#fff}
+.resg-card .txt{flex:1;min-width:220px}
+.resg-card .txt b{display:block;margin-bottom:2px}
+.resg-card .txt span{color:var(--ink2);font-size:13.5px}
+.resg-card.atual{border-color:var(--jade);background:#f2faf7}
+body.resgate #tabbar{display:none}
 #carregando{position:fixed;inset:0;background:var(--paper);display:none;align-items:center;justify-content:center;z-index:90;flex-direction:column;gap:12px;color:var(--ink2)}
 #carregando i{width:28px;height:28px;border:3px solid var(--line2);border-top-color:var(--plum);border-radius:50%;animation:gira .7s linear infinite}
 @keyframes gira{to{transform:rotate(360deg)}}
@@ -227,6 +238,7 @@ td.act{text-align:right;white-space:nowrap}
 </head>
 <body>
 
+<div id="semDados" role="alert">Sem conexão com o servidor, nada será salvo. <button onclick="location.reload()">Tentar de novo</button></div>
 <div id="carregando"><i></i><span>Carregando dados…</span></div>
 
 <!-- ======================= LOGIN ======================= -->
@@ -285,6 +297,10 @@ const BACKUP_LOCAL = 'sandra_comissoes_v2';
 let state = { colaboradores:[], lancamentos:[], descontosMes:{}, ferias:[], faixasCom:[], faixasBonus:[] };
 let db = null, auth = null, docRef = null, unsub = null;
 let salvando = null, pendente = false;
+let SEM_DADOS = true;            // trava: só libera depois que os dados reais chegarem do servidor/cache
+let BKP_SERVIDOR_FEITO = '';     // dia em que a cópia do servidor já foi conferida nesta sessão
+const MODO_RESGATE = new URLSearchParams(location.search).has('resgate');
+const HIST_PREFIXO = 'hist_', HIST_DIAS = 10;
 
 /* ============================ UTILIDADES ============================ */
 const $ = id => document.getElementById(id);
@@ -418,12 +434,16 @@ function normalizar(s){
   return s;
 }
 function statusSync(t){ const el=$('sync'); if(el) el.textContent=t; }
+function marcaSemDados(on){ $('semDados').classList.toggle('on',on); document.body.classList.toggle('semdados',on); }
+function avisoSemDados(){ marcaSemDados(true); toast('Sem conexão com o servidor, nada será salvo.', true); }
 function salvar(){
+  if(SEM_DADOS || MODO_RESGATE){ avisoSemDados(); return; }
   try{ localStorage.setItem(BACKUP_LOCAL, JSON.stringify(state)); }catch(e){}
   pendente=true; statusSync('Salvando…');
   clearTimeout(salvando);
   salvando=setTimeout(async()=>{
     try{
+      if(SEM_DADOS){ pendente=false; avisoSemDados(); return; }
       await docRef.set(JSON.parse(JSON.stringify(state)));
       pendente=false; statusSync('Tudo salvo');
     }catch(e){
@@ -437,14 +457,41 @@ function escutar(){
   let primeiro=true;
   unsub=docRef.onSnapshot(snap=>{
     if(pendente || snap.metadata.hasPendingWrites){ if(primeiro){primeiro=false;$('carregando').style.display='none';} return; }
-    state=normalizar(snap.exists?snap.data():{});
+    if(!snap.exists){
+      // NUNCA cria dados iniciais nem grava por cima: pode ser só falta de internet (resposta do cache).
+      SEM_DADOS=true; marcaSemDados(true);
+      if(primeiro){ primeiro=false; $('carregando').style.display='none'; render(); }
+      return;
+    }
+    const bruto=snap.data(), doServidor=!(snap.metadata && snap.metadata.fromCache);
+    SEM_DADOS=false; marcaSemDados(false);
+    state=normalizar(bruto);
     try{ localStorage.setItem(BACKUP_LOCAL, JSON.stringify(state)); }catch(e){}
+    if(doServidor){ copiaDiariaLocal(bruto); copiaDiariaServidor(bruto); }
     if(primeiro){ primeiro=false; $('carregando').style.display='none'; }
     if(!$('modal').classList.contains('on') && !digitando()) render();
   }, err=>{
     console.error(err); $('carregando').style.display='none';
     toast(err.code==='permission-denied'?'Esta conta não tem acesso aos dados.':'Erro ao carregar os dados.', true);
   });
+}
+/* ---------- cópias automáticas ---------- */
+function copiaDiariaLocal(bruto){
+  try{
+    const k=HIST_PREFIXO+hoje();
+    if(!localStorage.getItem(k)) localStorage.setItem(k, JSON.stringify({em:new Date().toISOString(), dados:bruto}));
+    const ks=Object.keys(localStorage).filter(x=>/^hist_\d{4}-\d{2}-\d{2}$/.test(x)).sort();
+    ks.slice(0, Math.max(0, ks.length-HIST_DIAS)).forEach(x=>localStorage.removeItem(x));
+  }catch(e){ console.warn('cópia local', e); }
+}
+async function copiaDiariaServidor(bruto){
+  const dia=hoje(); if(BKP_SERVIDOR_FEITO===dia) return; BKP_SERVIDOR_FEITO=dia;
+  try{
+    const ref=db.collection('backups').doc(dia);
+    const ja=await ref.get({source:'server'});
+    if(ja.exists) return;
+    await ref.set({em:new Date().toISOString(), por:(auth.currentUser&&auth.currentUser.email)||'', origem:'automatica', dados:JSON.parse(JSON.stringify(bruto))});
+  }catch(e){ BKP_SERVIDOR_FEITO=''; console.warn('cópia no servidor', e); }
 }
 function digitando(){ const a=document.activeElement; return a && $('main').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName); }
 
@@ -1057,10 +1104,96 @@ R.conta = () => `
       <button class="btn sec" onclick="trocarSenha()">Receber e-mail para trocar a senha</button>
       <button class="btn ghost" style="margin-left:4px" onclick="sair()">Sair</button></div>
     <div class="panel"><h2>Cópia de segurança</h2><p class="sub">Baixa um arquivo com todos os dados (equipe, lançamentos, ajustes, férias e regras). Guarde uma vez por mês.</p>
-      <button class="btn sec" onclick="baixarBackup()">${I.pdf}Baixar cópia</button></div>
+      <button class="btn sec" onclick="baixarBackup()">${I.pdf}Baixar cópia</button><a class="btn ghost" href="?resgate">Resgatar dados de uma cópia</a></div>
   </div>`;
 function baixarBackup(){ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(state,null,1)],{type:'application/json'})); a.download='comissoes-sandra-'+hoje()+'.json'; a.click(); toast('Cópia baixada'); }
 async function trocarSenha(){ try{ await auth.sendPasswordResetEmail(auth.currentUser.email); toast('Enviamos o link para '+auth.currentUser.email); }catch(e){ toast('Não foi possível enviar o e-mail.',true); } }
+
+/* ============================ RESGATE (?resgate) ============================ */
+// Lê dados de qualquer formato aceito: estado do site, cópia {dados:estado}, backup do Drive {dados:[{id:'principal',dados:estado}]}
+function extrairEstado(o){
+  if(!o || typeof o!=='object') return null;
+  const ehEstado = x => x && typeof x==='object' && !Array.isArray(x) && Array.isArray(x.colaboradores) && Array.isArray(x.lancamentos);
+  if(ehEstado(o)) return o;
+  if(ehEstado(o.dados)) return o.dados;
+  if(Array.isArray(o.dados)){ const d=o.dados.find(x=>x && x.id==='principal') || o.dados[0]; if(d && ehEstado(d.dados)) return d.dados; }
+  return null;
+}
+function resumoEstado(e){
+  if(!e) return 'sem dados';
+  const ls=(e.lancamentos||[]), sem=ls.filter(l=>!l.tipo);
+  const datas=ls.map(l=>l.dataIni||l.data||'').filter(Boolean).sort();
+  const ativos=(e.colaboradores||[]).filter(c=>c.ativo!==false).length;
+  return `${(e.colaboradores||[]).length} pessoas (${ativos} ativas) · ${ls.length} lançamentos (${sem.length} semanas)`+(datas.length?` · de ${br(datas[0])} a ${br(datas[datas.length-1])}`:'');
+}
+const RESG = { copias: [], atual: null };
+const dataHora = s => { try{ const d=new Date(s); return isNaN(d)?(s||''):d.toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}); }catch(e){ return s||''; } };
+async function abrirResgate(){
+  document.body.classList.add('resgate');
+  $('nav').innerHTML=`<button onclick="sairResgate()">${I.inicio}Voltar ao site</button>`;
+  $('tabbar').innerHTML='';
+  statusSync('Modo resgate: sincronização desligada');
+  $('main').innerHTML='<div class="vazio">Procurando cópias…</div>';
+  const copias=[]; let atual=null, erroAtual='';
+  try{ const s=await docRef.get({source:'server'}); atual = s.exists ? s.data() : null; if(!s.exists) erroAtual='O documento não existe no servidor.'; }
+  catch(e){ erroAtual = e.code==='permission-denied' ? 'Sem permissão para ler os dados.' : 'Não foi possível falar com o servidor (internet?).'; }
+  try{ const l=JSON.parse(localStorage.getItem(BACKUP_LOCAL)||'null'); const e=extrairEstado(l); if(e) copias.push({origem:'Cópia do aparelho', titulo:'Última versão guardada neste aparelho', quando:'', dados:e}); }catch(e){}
+  Object.keys(localStorage).filter(k=>/^hist_\d{4}-\d{2}-\d{2}$/.test(k)).sort().reverse().forEach(k=>{
+    try{ const o=JSON.parse(localStorage.getItem(k)); const e=extrairEstado(o); if(e) copias.push({origem:'Histórico do aparelho', titulo:br(k.slice(5)), quando:o.em||k.slice(5), dados:e}); }catch(e){}
+  });
+  let erroBkp='';
+  try{ const q=await db.collection('backups').get(); q.docs.map(d=>({id:d.id, o:d.data()})).sort((a,b)=>b.id.localeCompare(a.id)).forEach(({id,o})=>{
+      const e=extrairEstado(o); if(e) copias.push({origem: id.startsWith('antes_resgate_')?'Servidor · antes de um resgate':'Servidor · cópia diária', titulo: /^\d{4}-\d{2}-\d{2}$/.test(id)?br(id):id, quando:o.em||'', dados:e, id});
+    }); }
+  catch(e){ erroBkp = e.code==='permission-denied' ? 'Sem permissão para ler a coleção backups (confira as regras do Firestore).' : 'Não foi possível ler as cópias do servidor.'; }
+  RESG.copias=copias; RESG.atual=atual;
+  const card=(c,i)=>`<div class="resg-card"><div class="txt"><b>${esc(c.origem)} · ${esc(c.titulo)}</b><span>${c.quando?'Guardada em '+esc(dataHora(c.quando))+' · ':''}${esc(resumoEstado(c.dados))}</span></div>
+    <button class="btn sec" onclick="baixarCopia(${i})">Baixar arquivo (.json)</button><button class="btn" onclick="restaurarCopia(${i})">Restaurar esta cópia</button></div>`;
+  $('main').innerHTML=`
+  <div class="head"><div><h1>Resgate de dados</h1><p>A sincronização está desligada nesta tela: nada muda nos dados até você clicar em Restaurar. Antes de restaurar, a versão atual é guardada no servidor.</p></div></div>
+  <div class="panel"><h2>Dados atuais no servidor</h2>
+    ${atual?`<div class="resg-card atual"><div class="txt"><b>Versão em uso agora</b><span>${esc(resumoEstado(extrairEstado(atual)||atual))}</span></div><button class="btn sec" onclick="baixarCopia(-1)">Baixar arquivo (.json)</button></div>`
+      :`<div class="aviso">${esc(erroAtual||'Sem dados no servidor.')}</div>`}
+  </div>
+  <div class="panel" style="margin-top:16px"><h2>Cópias encontradas</h2><p class="sub">Do aparelho (as últimas ${HIST_DIAS} cópias diárias) e do servidor (coleção backups).</p>
+    ${erroBkp?`<div class="aviso">${esc(erroBkp)}</div>`:''}
+    ${copias.length?copias.map(card).join(''):'<div class="muted">Nenhuma cópia encontrada.</div>'}
+  </div>
+  <div class="panel" style="margin-top:16px"><h2>Restaurar de um arquivo</h2><p class="sub">Aceita o arquivo baixado aqui, o "Baixar cópia" da página Minha conta e os backups diários do Google Drive.</p>
+    <input type="file" accept=".json,application/json" id="resgArq" onchange="lerArquivoResgate(this)">
+  </div>`;
+}
+function sairResgate(){ location.href = location.pathname; }
+function baixarJSON(obj,nome){ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(obj,null,1)],{type:'application/json'})); a.download=nome; a.click(); }
+function baixarCopia(i){
+  if(i<0) return baixarJSON(RESG.atual, 'comissoes-sandra-atual-'+hoje()+'.json');
+  const c=RESG.copias[i]; baixarJSON(c.dados, 'comissoes-sandra-'+(c.id||c.titulo.replace(/\//g,'-').replace(/\s+/g,'_'))+'.json');
+}
+function restaurarCopia(i){ const c=RESG.copias[i]; pedirRestauracao(c.dados, `${c.origem} · ${c.titulo}`); }
+function lerArquivoResgate(inp){
+  const f=inp.files&&inp.files[0]; if(!f) return;
+  const r=new FileReader();
+  r.onload=()=>{ let o=null; try{ o=JSON.parse(r.result); }catch(e){}
+    const e=extrairEstado(o); inp.value='';
+    if(!e){ toast('Este arquivo não tem os dados no formato do site.',true); return; }
+    pedirRestauracao(e, 'arquivo '+f.name); };
+  r.readAsText(f);
+}
+function pedirRestauracao(dados, nome){
+  confirmar('Restaurar esta cópia?', `Vai substituir os dados atuais pelos de <b>${esc(nome)}</b> (${esc(resumoEstado(dados))}). A versão atual será guardada antes no servidor.`, 'Restaurar', ()=>restaurar(dados));
+}
+async function restaurar(dados){
+  try{
+    statusSync('Restaurando…');
+    const agora=new Date(), id='antes_resgate_'+hoje()+'_'+pad(agora.getHours())+'-'+pad(agora.getMinutes())+'-'+pad(agora.getSeconds());
+    const atual=await docRef.get({source:'server'});
+    if(atual.exists) await db.collection('backups').doc(id).set({em:agora.toISOString(), por:auth.currentUser.email, origem:'antes_resgate', dados:atual.data()});
+    await docRef.set(JSON.parse(JSON.stringify(dados)));
+    statusSync('Restaurado');
+    toast('Cópia restaurada. A versão anterior ficou guardada.');
+    abrirResgate();
+  }catch(e){ console.error(e); statusSync('Falhou'); toast(e.code==='permission-denied'?'Sem permissão para gravar (confira as regras do Firestore).':'Não foi possível restaurar. Verifique a internet.', true); }
+}
 
 /* ============================ LOGIN ============================ */
 function msgLogin(t,tipo){ const m=$('lgMsg'); m.textContent=t; m.className='msg '+(tipo||''); }
@@ -1084,7 +1217,7 @@ function sair(){ fecharMais(); if(unsub) unsub(); auth.signOut().then(()=>locati
   auth=firebase.auth(); db=firebase.firestore(); docRef=db.collection('dados').doc('principal');
   const h=(location.hash||'').slice(1); if(PAGS.some(p=>p.id===h)) pag=h;
   auth.onAuthStateChanged(u=>{
-    if(u){ $('login').style.display='none'; $('app').style.display='block'; $('contaEmail').textContent=u.email; escutar(); }
+    if(u){ $('login').style.display='none'; $('app').style.display='block'; $('contaEmail').textContent=u.email; if(MODO_RESGATE) abrirResgate(); else escutar(); }
     else { $('app').style.display='none'; $('login').style.display='grid'; }
   });
   window.addEventListener('beforeunload',e=>{ if(pendente){ e.preventDefault(); e.returnValue=''; } });
