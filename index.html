@@ -175,6 +175,8 @@ td.act{text-align:right;white-space:nowrap}
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:11px 18px;border-radius:var(--r-m);font-weight:600;opacity:0;transition:.2s;z-index:80;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
 #toast.err{background:var(--wine)}
+.ln.sub{font-weight:700;border-top:1.5px solid var(--ink);border-bottom:0;margin-top:2px}
+.ln.sub .money{font-weight:700}
 .esc-todos{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
 .esc-todos .muted{margin-left:auto;font-size:13px}
 .esc-lista{border:1px solid var(--line);border-radius:var(--r-m);max-height:52vh;overflow:auto;margin-bottom:6px}
@@ -415,8 +417,9 @@ function calcMes(colId,ym){
   const diasAvulsos=ls.filter(l=>l.tipo==='venda').sort((x,y)=>inicioLanc(x).localeCompare(inicioLanc(y)));
   const pagoDias=soma(diasAvulsos,l=>l.pagoDia);
   const base=fixo+comissao+bonus+valorHE+cafe+tempo+receitasExtra+pagoDias;
-  const liquido=base-inss-vale-faltas-outros-descontosExtra;
-  return {col,semanas:ls,vendas,metas,comissao,bonus,horasExtras,valorHE,cafe,tempo,fixo,inss,vale,faltasDias,valorDia,faltas,outros,outrosDesc:a.outrosDesc||'',itens,receitasExtra,descontosExtra,diasAvulsos,pagoDias,base,liquido};
+  const totalDescontos=inss+vale+faltas+outros+descontosExtra;
+  const liquido=base-totalDescontos;
+  return {col,semanas:ls,vendas,metas,comissao,bonus,horasExtras,valorHE,cafe,tempo,fixo,inss,vale,faltasDias,valorDia,faltas,outros,outrosDesc:a.outrosDesc||'',itens,receitasExtra,descontosExtra,diasAvulsos,pagoDias,base,totalDescontos,liquido};
 }
 // Detalhe dos vales (um por data) e das datas de falta, para o holerite
 function detalheDescontos(r){
@@ -876,12 +879,14 @@ R.fechamento = () => {
           ${r.tempo?`<div class="ln"><span>Bônus por tempo de casa</span><span class="money pos">${brl(r.tempo)}</span></div>`:''}
           ${r.diasAvulsos.filter(l=>Number(l.pagoDia)).map(l=>`<div class="ln"><span>Dia avulso ${brCurto(inicioLanc(l))}${l.obs?' <span class="muted">('+esc(l.obs)+')</span>':''}</span><span class="money pos">${brl(l.pagoDia)}</span></div>`).join('')}
           ${r.itens.filter(i=>i.tipo==='receita').map(i=>`<div class="ln"><span>${esc(i.desc)}</span><span class="money pos">${brl(i.valor)}</span></div>`).join('')}
+          <div class="ln sub"><span>Total a receber (sem descontos)</span><span class="money">${brl(r.base)}</span></div>
           <div class="bloco-t">Descontos</div>
           <div class="ln"><span>INSS</span><span class="money neg">− ${brl(r.inss)}</span></div>
           ${dd.vales.length?dd.vales.map(v=>`<div class="ln"><span>Vale em ${v.data}${v.obs?' <span class="muted">('+esc(v.obs)+')</span>':''}</span><span class="money neg">− ${brl(v.valor)}</span></div>`).join(''):`<div class="ln"><span>Vales</span><span class="money neg">− ${brl(0)}</span></div>`}
           <div class="ln"><span>Faltas (${r.faltasDias} dia${r.faltasDias!==1?'s':''} × ${brl(r.valorDia)})${dd.faltas.length?`<br><span class="muted" style="font-size:13px">${dd.faltas.join(', ')}</span>`:''}</span><span class="money neg">− ${brl(r.faltas)}</span></div>
           ${r.outros?`<div class="ln"><span>${r.outrosDesc?esc(r.outrosDesc):'Outros descontos'}</span><span class="money neg">− ${brl(r.outros)}</span></div>`:''}
           ${r.itens.filter(i=>i.tipo==='desconto').map(i=>`<div class="ln"><span>${esc(i.desc)}</span><span class="money neg">− ${brl(i.valor)}</span></div>`).join('')}
+          <div class="ln sub"><span>Total de descontos</span><span class="money neg">− ${brl(r.totalDescontos)}</span></div>
           <div class="ln tot"><span>Salário líquido</span><span class="money">${brl(r.liquido)}</span></div>
           <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><button class="btn sec sm" onclick="pdfHolerite(['${c.id}'])">${I.pdf}Baixar holerite (PDF)</button></div>
         </div>
@@ -981,7 +986,10 @@ function pdfHolerite(ids){
     const ln=(a,b,neg,livre)=>{ doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(60,50,65); doc.text(livre?String(a):tira(a),ML,y); doc.setTextColor(neg?178:37,neg?58:26,neg?72:43); doc.text((neg?'- ':'')+real(b),MR,y,{align:'right'}); doc.setDrawColor(230,224,232); doc.setLineWidth(0.2); doc.line(ML,y+2,MR,y+2); y+=7; };
     sec('A RECEBER'); ln('Salario fixo',r.fixo); ln('Comissoes',r.comissao); ln('Bonus por meta',r.bonus);
     if(r.valorHE) ln(`Horas extras (${r.horasExtras} h)`,r.valorHE); if(r.cafe) ln('Cafe',r.cafe); if(r.tempo) ln('Bonus por tempo de casa',r.tempo); r.diasAvulsos.filter(l=>Number(l.pagoDia)).forEach(l=>ln('Dia avulso '+brCurto(inicioLanc(l))+(l.obs?' ('+l.obs+')':''),l.pagoDia,false,true)); r.itens.filter(i=>i.tipo==='receita').forEach(i=>ln(i.desc,i.valor,false,true));
+    const tot=(a,b,neg)=>{ doc.setFont('helvetica','bold'); doc.setFontSize(10); doc.setTextColor(37,26,43); doc.text(a,ML,y); doc.setTextColor(neg?178:37,neg?58:26,neg?72:43); doc.text((neg?'- ':'')+real(b),MR,y,{align:'right'}); y+=7; };
+    tot('Total a receber (sem descontos)',r.base);
     y+=3; sec('DESCONTOS'); ln('INSS',r.inss,true); const dd=detalheDescontos(r); dd.vales.forEach(v=>ln('Vale em '+v.data+(v.obs?' ('+v.obs+')':''),v.valor,true)); if(r.faltas) ln(`Faltas (${r.faltasDias} dia(s): ${dd.faltas.join(', ')})`,r.faltas,true); if(r.outros) ln(r.outrosDesc||'Outros descontos',r.outros,true,true); r.itens.filter(i=>i.tipo==='desconto').forEach(i=>ln(i.desc,i.valor,true,true));
+    tot('Total de descontos',r.totalDescontos,true);
     y+=2; doc.setFillColor(243,233,240); doc.rect(ML,y-5,MR-ML,11,'F');
     doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(37,26,43); doc.text('Salario liquido',ML+3,y+2.5); doc.text(real(r.liquido),MR-3,y+2.5,{align:'right'}); y+=16;
     if(r.diasAvulsos.length){ sec('DIAS AVULSOS (SEM COMISSAO)'); r.diasAvulsos.forEach(l=>{ doc.setFont('helvetica','normal'); doc.setFontSize(9); doc.setTextColor(60,50,65); doc.text(`${br(inicioLanc(l))}   vendas ${real(l.vendas)}${l.obs?'  ('+l.obs+')':''}`,ML,y); y+=5.5; }); y+=3; }
