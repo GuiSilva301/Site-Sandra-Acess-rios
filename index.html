@@ -418,7 +418,7 @@ function faturamentoMes(ym){ return soma(state.lancamentos.filter(l=>l.tipo!=='v
 /* ============================ DADOS ============================ */
 function normalizar(s){
   s=s||{};
-  s.colaboradores=s.colaboradores||[]; s.lancamentos=s.lancamentos||[]; s.descontosMes=s.descontosMes||{}; s.ferias=s.ferias||[];
+  s.colaboradores=s.colaboradores||[]; s.lancamentos=s.lancamentos||[]; s.descontosMes=s.descontosMes||{}; s.ferias=s.ferias||[]; s.bancoHoras=s.bancoHoras||[];
   if(!s.faixasCom||!s.faixasCom.length) s.faixasCom=FAIXAS_COM_PADRAO.map(f=>({...f}));
   if(!s.faixasBonus||!s.faixasBonus.length) s.faixasBonus=FAIXAS_BONUS_PADRAO.map(f=>({...f}));
   if(!s.escada){
@@ -776,6 +776,59 @@ function formDiaAvulso(cols,l,id,dataPadrao){
 }
 
 /* ============================ FECHAMENTO DO MÊS ============================ */
+/* ---------- banco de horas ---------- */
+// minutos com sinal: crédito (+) = horas a mais trabalhadas; débito (−) = horas compensadas/folga/saída cedo
+const fmtHoras = (min, sinal) => { const m=Math.round(Math.abs(min)); const t=Math.floor(m/60)+'h'+(m%60?String(m%60).padStart(2,'0'):''); return (sinal&&min>0?'+':'')+(min<0?'−':'')+t; };
+function lerHoras(txt){
+  const t=String(txt||'').trim().replace(/\s/g,'').toLowerCase(); if(!t) return 0;
+  let m=t.match(/^(\d+)(?:h|:)(\d{1,2})?(?:min|m)?$/); if(m) return Number(m[1])*60+Number(m[2]||0);
+  m=t.match(/^(\d+)(?:min|m)$/); if(m) return Number(m[1]);
+  const n=Number(t.replace('h','').replace(',','.')); return isFinite(n)? Math.round(n*60) : NaN;
+}
+function bancoMes(colId,ym){
+  const todos=(state.bancoHoras||[]).filter(b=>b.colId===colId);
+  const ini=ym+'-01', sinal=b=>(b.tipo==='debito'?-1:1)*(Number(b.minutos)||0);
+  const anterior=soma(todos.filter(b=>b.data<ini), sinal);
+  const mov=todos.filter(b=>b.data.startsWith(ym)).sort((a,b)=>a.data.localeCompare(b.data));
+  const doMes=soma(mov,sinal);
+  return {anterior, mov, doMes, saldo:anterior+doMes, tem: todos.length>0, sinal};
+}
+function formBanco(colId,tipo,id){
+  const it=id?(state.bancoHoras||[]).find(b=>b.id===id):null; tipo=it?it.tipo:tipo;
+  const c=state.colaboradores.find(x=>x.id===colId), cred=tipo==='credito';
+  const dataPadrao = it?it.data : (hoje().startsWith(V.mes)?hoje():V.mes+'-01');
+  abrirModal({titulo:(id?'Editar ':'')+(cred?'Horas a mais':'Horas a menos'),
+    desc:`${esc(c.nome)}. ${cred?'Horas trabalhadas além do horário, que entram no banco.':'Horas que ela deixou de trabalhar (folga, saída mais cedo) e que saem do banco.'} O banco de horas não muda o valor do salário.`,
+    corpo:`<div class="fg"><label class="field"><span>Data</span><input class="inp" type="date" name="data" value="${dataPadrao}" required></label>
+      <label class="field"><span>Horas</span><input class="inp num" name="horas" value="${it?fmtHoras(it.minutos):''}" placeholder="ex.: 2h30 ou 1:45" required></label></div>
+      <label class="field"><span>Motivo</span><input class="inp" name="obs" maxlength="60" value="${esc(it?.obs||'')}" placeholder="${cred?'ex.: ficou até mais tarde no balanço':'ex.: folga compensada'}"></label>`,
+    ok: id?'Salvar':(cred?'Lançar horas a mais':'Lançar horas a menos'),
+    aoConfirmar:f=>{
+      const min=lerHoras(f.horas.value);
+      if(!min || isNaN(min) || min<0){ toast('Escreva as horas assim: 2h30, 1:45 ou 3.',true); return false; }
+      const reg={id:id||uid(), colId, data:f.data.value, tipo, minutos:min, obs:f.obs.value.trim()};
+      state.bancoHoras=state.bancoHoras||[];
+      if(it) Object.assign(it,reg); else state.bancoHoras.push(reg);
+      V.abertos[colId]=true; salvar(); render(); toast('Banco de horas atualizado');
+    }});
+}
+function apagarBanco(id){ const b=(state.bancoHoras||[]).find(x=>x.id===id); if(!b) return;
+  confirmar('Apagar este lançamento?', `${b.tipo==='credito'?'Horas a mais':'Horas a menos'} em ${br(b.data)}: ${fmtHoras(b.minutos)}.`, 'Apagar', ()=>{ state.bancoHoras=state.bancoHoras.filter(x=>x.id!==id); V.abertos[b.colId]=true; salvar(); render(); toast('Lançamento apagado'); }); }
+function htmlBanco(c,ym){
+  const bh=bancoMes(c.id,ym);
+  const linhas=bh.mov.map(b=>`<div class="ln"><span>${brCurto(b.data)} · ${b.tipo==='credito'?'horas a mais':'horas a menos'}${b.obs?' <span class="muted">('+esc(b.obs)+')</span>':''}</span><span style="display:flex;align-items:center;gap:4px"><b class="${b.tipo==='credito'?'pos':'neg'}" style="font-variant-numeric:tabular-nums">${b.tipo==='credito'?'+':'−'}${fmtHoras(b.minutos)}</b><button type="button" class="icon-btn" title="Editar" onclick="formBanco('${c.id}','${b.tipo}','${b.id}')">${I.editar}</button><button type="button" class="icon-btn" title="Apagar" onclick="apagarBanco('${b.id}')">${I.lixo}</button></span></div>`).join('');
+  return `<div class="ajustes" style="margin-top:16px">
+    <div class="bloco-t">Banco de horas</div>
+    <div class="ln"><span class="muted">Saldo do mês anterior</span><b style="font-variant-numeric:tabular-nums">${fmtHoras(bh.anterior,true)}</b></div>
+    ${linhas||'<div class="muted" style="font-size:14px;padding:4px 0">Nenhuma hora lançada neste mês.</div>'}
+    <div class="ln tot"><span>Saldo atual</span><b class="${bh.saldo>0?'pos':bh.saldo<0?'neg':''}" style="font-variant-numeric:tabular-nums">${fmtHoras(bh.saldo,true)}</b></div>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button type="button" class="btn sec sm" onclick="formBanco('${c.id}','credito')">${I.lancar}Horas a mais</button>
+      <button type="button" class="btn sec sm" onclick="formBanco('${c.id}','debito')">${I.lancar}Horas a menos</button>
+    </div>
+    <div class="ajuda">Saldo positivo: horas que ela tem para folgar. Negativo: horas que ela deve à loja. Não altera o salário.</div>
+  </div>`;
+}
 R.fechamento = () => {
   const ym=V.mes, rs=noMes(ym).map(c=>calcMes(c.id,ym));
   const total=soma(rs,r=>r.liquido);
@@ -833,12 +886,13 @@ R.fechamento = () => {
             </form>
             ${!Number(c.valorHE)?'<div class="ajuda">O valor da hora extra não está no cadastro dela. Ajuste em Equipe.</div>':''}
           </div>
+          ${htmlBanco(c,ym)}
         </div>
       </div>
     </div>`;
   }).join('');
   return `
-  <div class="head"><div><h1>Fechamento do mês</h1><p>Holerite de cada pessoa, com o que recebe e o que é descontado. Abra uma pessoa para lançar horas extras, receitas (como salário família) e descontos.</p></div>
+  <div class="head"><div><h1>Fechamento do mês</h1><p>Holerite de cada pessoa, com o que recebe e o que é descontado. Abra uma pessoa para lançar horas extras, banco de horas, receitas (como salário família) e descontos.</p></div>
     <div class="tools">${seletorMes()}${rs.length?`<button class="btn sec" onclick="pdfHolerite(${JSON.stringify(rs.map(r=>r.col.id)).replace(/"/g,"'")})">${I.pdf}Baixar todos</button>`:''}</div></div>
   <div class="faixa" style="grid-template-columns:repeat(3,1fr)">
     <div><div class="l">Total líquido a pagar</div><div class="v money">${brl(total)}</div><div class="s">${mesNome(ym)}</div></div>
@@ -902,6 +956,15 @@ function pdfHolerite(ids){
         doc.text(`${br(inicioLanc(l))} a ${br(l.dataFim)}   vendas ${real(l.vendas)} / meta ${real(l.meta)}`,ML,y);
         doc.text(real(cm),MR,y,{align:'right'}); y+=5.5;
       }); }
+    const bh=bancoMes(id,ym);
+    if(bh.tem){ y+=3; sec('BANCO DE HORAS');
+      const lh=(a,b,bold)=>{ doc.setFont('helvetica',bold?'bold':'normal'); doc.setFontSize(9); doc.setTextColor(60,50,65); doc.text(a,ML,y); doc.text(b,MR,y,{align:'right'}); y+=5.5; };
+      const hp=(m,s)=>fmtHoras(m,s).replace('−','-');
+      lh('Saldo do mes anterior', hp(bh.anterior,true));
+      bh.mov.forEach(b=>lh(`${br(b.data)}   ${b.tipo==='credito'?'horas a mais':'horas a menos'}${b.obs?'  ('+tira(b.obs)+')':''}`, (b.tipo==='credito'?'+':'-')+hp(b.minutos)));
+      doc.setDrawColor(230,224,232); doc.setLineWidth(0.2); doc.line(ML,y-3.5,MR,y-3.5);
+      lh('Saldo atual', hp(bh.saldo,true), true);
+    }
     y=Math.max(y+18,240);
     doc.setDrawColor(37,26,43); doc.setLineWidth(0.4); doc.line(ML,y,ML+70,y); doc.line(MR-70,y,MR,y);
     doc.setFont('helvetica','normal'); doc.setFontSize(8.5); doc.setTextColor(110,100,115);
@@ -1040,7 +1103,7 @@ function formColab(id){
 function apagarColab(id){
   const c=state.colaboradores.find(x=>x.id===id), n=state.lancamentos.filter(l=>l.colId===id).length;
   confirmar('Apagar '+esc(c.nome)+'?', n?`Também serão apagados ${n} lançamento(s) de vendas e as férias dela. Para manter o histórico, use "inativar" em vez de apagar.`:'O cadastro será apagado.', 'Apagar de vez', ()=>{
-    state.colaboradores=state.colaboradores.filter(x=>x.id!==id); state.lancamentos=state.lancamentos.filter(l=>l.colId!==id); state.ferias=state.ferias.filter(f=>f.colId!==id);
+    state.colaboradores=state.colaboradores.filter(x=>x.id!==id); state.lancamentos=state.lancamentos.filter(l=>l.colId!==id); state.ferias=state.ferias.filter(f=>f.colId!==id); state.bancoHoras=(state.bancoHoras||[]).filter(b=>b.colId!==id);
     Object.keys(state.descontosMes).forEach(k=>{ if(k.startsWith(id+'_')) delete state.descontosMes[k]; });
     salvar(); render(); toast('Pessoa apagada');
   });
