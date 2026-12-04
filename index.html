@@ -391,15 +391,24 @@ function metasReais(meta){ const t=gatilhos(state.escada); return t.map(x=>meta*
 function nivelAtingido(vendas,meta){ if(!meta) return 0; const p=vendas/meta*100, t=gatilhos(state.escada); let n=0; t.forEach((x,i)=>{ if(p>=x-EPS) n=i+1; }); return n; }
 const lancsMes = (colId,ym) => state.lancamentos.filter(l=>l.colId===colId && inicioLanc(l).startsWith(ym));
 function ajustes(colId,ym){ return state.descontosMes[colId+'_'+ym]||{}; }
+/* ---------- valores do cadastro com mudanças programadas por mês ---------- */
+const CAMPOS_VAL = [['salario','Salário fixo'],['inss','INSS'],['valorHE','Valor da hora extra'],['cafe','Café'],['tempo','Bônus por tempo de casa']];
+function valoresCol(col, ym){
+  const v={}; CAMPOS_VAL.forEach(([k])=>v[k]=Number(col[k])||0);
+  (col.vigencias||[]).filter(x=>x.desde<=ym).sort((a,b)=>a.desde.localeCompare(b.desde)).forEach(x=>Object.entries(x.valores||{}).forEach(([k,val])=>v[k]=Number(val)||0));
+  return v;
+}
+const addMes = (ym,n) => { const [y,m]=ym.split('-').map(Number); const d=new Date(y,m-1+n,1); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); };
+const mesCurto = ym => { const [y,m]=ym.split('-'); return MESES[+m-1].slice(0,3)+'/'+y; };
 function calcMes(colId,ym){
   const col=state.colaboradores.find(c=>c.id===colId); if(!col) return null;
   const ls=lancsMes(colId,ym);
   let comissao=0,bonus=0;
   ls.forEach(l=>{ comissao+=comissaoSemana(Number(l.vendas)||0,Number(l.meta)||0); bonus+=bonusSemana(Number(l.vendas)||0,Number(l.meta)||0); });
   const vendas=soma(ls,l=>l.vendas), metas=soma(ls,l=>l.meta), vale=soma(ls,l=>l.vale), faltasDias=soma(ls,l=>l.faltasNum);
-  const fixo=Number(col.salario)||0, cafe=Number(col.cafe)||0, tempo=Number(col.tempo)||0, inss=Number(col.inss)||0;
+  const vv=valoresCol(col,ym), fixo=vv.salario, cafe=vv.cafe, tempo=vv.tempo, inss=vv.inss;
   const a=ajustes(colId,ym);
-  const horasExtras=Number(a.horasExtras)||0, valorHE=horasExtras*(Number(col.valorHE)||0);
+  const horasExtras=Number(a.horasExtras)||0, valorHE=horasExtras*vv.valorHE;
   const valorDia=fixo/30, faltas=faltasDias*valorDia, outros=Number(a.outrosDescontos)||0;
   const itens=(a.itens||[]).filter(i=>Number(i.valor)>0);
   const receitasExtra=soma(itens.filter(i=>i.tipo==='receita'),i=>i.valor), descontosExtra=soma(itens.filter(i=>i.tipo==='desconto'),i=>i.valor);
@@ -1094,7 +1103,7 @@ function apagarFerias(id){ confirmar('Apagar registro de férias?','O registro s
 /* ============================ EQUIPE ============================ */
 R.equipe = () => {
   const lin=c=>`<tr><td><span class="pessoa">${av(c)}<span>${esc(c.nome)}${c.ativo===false?' <span class="tag t-mut">inativa</span>':''}${c.comissao===false?' <span class="tag t-mut">sem comissão</span>':''}${c.folha===false?' <span class="tag t-mut">fora da folha</span>':''}</span></span></td>
-    <td class="n money">${brl(c.salario)}</td><td class="n money hide-m">${brl(c.inss)}</td>
+    <td class="n money">${brl(valoresCol(c,hoje().slice(0,7)).salario)}${(c.vigencias||[]).some(x=>x.desde>hoje().slice(0,7))?`<br><span class="tag t-warn" style="font-family:Manrope,system-ui,sans-serif;font-size:11.5px">muda em ${(c.vigencias||[]).filter(x=>x.desde>hoje().slice(0,7)).map(x=>mesCurto(x.desde)).sort()[0]}</span>`:''}</td><td class="n money hide-m">${brl(valoresCol(c,hoje().slice(0,7)).inss)}</td>
     <td class="act"><button class="btn sec sm" onclick="formColab('${c.id}')">${I.editar}Editar</button></td></tr>`;
   const at=state.colaboradores.filter(c=>c.ativo!==false), in_=state.colaboradores.filter(c=>c.ativo===false);
   return `
@@ -1119,6 +1128,13 @@ function formColab(id){
     <label class="toggle" style="margin-top:10px"><input type="checkbox" name="folha" ${c.folha!==false?'checked':''}> Recebe salário pela loja (aparece no Fechamento do mês)</label>
     <div class="ajuda">Para a dona ou quem só registra vendas, desmarque as duas: as vendas entram no faturamento, sem comissão e sem holerite.</div>
     ${id?`<label class="toggle" style="margin-top:10px"><input type="checkbox" name="ativo" ${c.ativo!==false?'checked':''}> Trabalhando na loja (desmarque para inativar)</label>`:''}
+    ${id?`<div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
+      <div class="bloco-t" style="margin-top:0">Mudanças a partir de um mês</div>
+      ${(c.vigencias||[]).length?[...c.vigencias].sort((a,b)=>a.desde.localeCompare(b.desde)).map(x=>`<div class="ln"><span><b>A partir de ${mesNome(x.desde)}</b><br><span class="muted" style="font-size:13px">${Object.entries(x.valores).map(([k,val])=>esc((CAMPOS_VAL.find(cv=>cv[0]===k)||[k,k])[1])+': '+brl(val)).join(' · ')}</span></span><span style="display:flex;gap:4px"><button type="button" class="icon-btn" title="Editar" onclick="formReajuste('${id}','${x.desde}')">${I.editar}</button><button type="button" class="icon-btn" title="Apagar" onclick="apagarReajuste('${id}','${x.desde}')">${I.lixo}</button></span></div>`).join('')
+        :'<div class="muted" style="font-size:14px">Nenhuma mudança programada. Os valores acima valem para todos os meses.</div>'}
+      <button type="button" class="btn sec sm" style="margin-top:10px" onclick="formReajuste('${id}')">${I.lancar}Programar mudança de valor</button>
+      <div class="ajuda">Use para reajuste de salário, novo bônus por tempo de casa etc. Os meses anteriores continuam com os valores antigos.</div>
+    </div>`:''}
     ${id?`<div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)"><button type="button" class="btn danger sm" onclick="apagarColab('${id}')">${I.lixo}${temLanc?'Apagar pessoa e lançamentos':'Apagar pessoa'}</button></div>`:''}`,
     aoConfirmar:f=>{
       const nome=f.nome.value.trim(); if(!nome){toast('Informe o nome.',true);return false;}
@@ -1126,6 +1142,30 @@ function formColab(id){
       if(id) Object.assign(c,dados); else state.colaboradores.push({id:uid(),...dados});
       salvar(); render(); toast(id?'Cadastro atualizado':'Pessoa adicionada');
     }});
+}
+function formReajuste(id, desde){
+  const c=state.colaboradores.find(x=>x.id===id), ex=desde?(c.vigencias||[]).find(x=>x.desde===desde):null;
+  const mes0 = desde || addMes(hoje().slice(0,7),1);
+  const atual = valoresCol(c, mes0);
+  abrirModal({titulo: ex?'Editar mudança programada':'Programar mudança de valor', larg:'560px',
+    desc:`${esc(c.nome)}. Os novos valores valem do mês escolhido em diante. Os holerites dos meses anteriores não mudam.`,
+    corpo:`<label class="field"><span>A partir de</span><input class="inp" type="month" name="desde" value="${mes0}" required></label>
+      <div class="fg">${CAMPOS_VAL.map(([k,rot])=>`<label class="field"><span>${rot}</span><input class="inp num" inputmode="decimal" name="v_${k}" value="${fmtInp(atual[k])}" placeholder="0,00"></label>`).join('')}</div>
+      <div class="ajuda">Mude só o que muda. O resto já vem com o valor atual.</div>`,
+    ok: ex?'Salvar':'Programar',
+    aoConfirmar:f=>{
+      const d=f.desde.value; if(!/^\d{4}-\d{2}$/.test(d)){ toast('Escolha o mês.',true); return false; }
+      c.vigencias=(c.vigencias||[]).filter(x=>x.desde!==desde && x.desde!==d);
+      const antes=valoresCol(c, d), valores={};
+      CAMPOS_VAL.forEach(([k])=>{ const n=num(f['v_'+k].value); if(Math.abs(n-antes[k])>0.004) valores[k]=n; });
+      if(!Object.keys(valores).length){ salvar(); render(); toast('Nenhum valor diferente do atual: nada programado.',true); return; }
+      c.vigencias.push({desde:d, valores});
+      salvar(); render(); toast(`Programado a partir de ${mesNome(d)}`);
+    }});
+}
+function apagarReajuste(id, desde){
+  const c=state.colaboradores.find(x=>x.id===id);
+  confirmar('Apagar esta mudança?', `A mudança de ${esc(c.nome)} a partir de ${mesNome(desde)} será removida. Os meses voltam a usar os valores anteriores.`, 'Apagar', ()=>{ c.vigencias=(c.vigencias||[]).filter(x=>x.desde!==desde); salvar(); render(); toast('Mudança apagada'); });
 }
 function apagarColab(id){
   const c=state.colaboradores.find(x=>x.id===id), n=state.lancamentos.filter(l=>l.colId===id).length;
