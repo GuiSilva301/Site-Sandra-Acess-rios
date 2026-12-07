@@ -659,6 +659,11 @@ R.lancar = () => {
     <button class="btn sec" onclick="formAvulso('falta')">Lançar falta</button>
     <button class="btn sec" onclick="formAvulso('venda')">Lançar dia avulso</button>
   </div>
+  ${(()=>{ // semanas já lançadas com datas parecidas (começo diferente do que está na tela)
+    const outras={}; state.lancamentos.filter(l=>!l.tipo && inicioLanc(l)!==V.semIni && inicioLanc(l)>=addDias(V.semIni,-6) && inicioLanc(l)<=V.semFim)
+      .forEach(l=>{ const k=inicioLanc(l)+'|'+(l.dataFim||addDias(inicioLanc(l),6)); outras[k]=(outras[k]||0)+1; });
+    const ks=Object.keys(outras).sort(); if(!ks.length) return '';
+    return `<div class="aviso info" style="margin-bottom:14px"><div><b>Há vendas lançadas com outras datas perto desta semana</b>${ks.map(k=>{ const [i,f]=k.split('|'); return `<button class="link" onclick="V.semIni='${i}';V.semFim='${f}';render()">Abrir ${brCurto(i)} a ${brCurto(f)} (${outras[k]} lançamento${outras[k]>1?'s':''})</button>`; }).join(' · ')}</div></div>`; })()}
   <form class="folha" id="folha" onsubmit="event.preventDefault();salvarSemana()" oninput="previaFolha()">
     <div class="linha cab"><div>Vendedora</div><div style="text-align:right">Vendas</div><div style="text-align:right">Meta</div><div>Resultado</div><div></div></div>
     ${linhas}
